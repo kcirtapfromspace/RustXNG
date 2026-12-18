@@ -18,6 +18,8 @@
 # binary, and writes crane's archive and the layer to $OUT (default
 # $CARGO_TARGET_DIR/image). `push` checks crane's archive again and pushes;
 # give the password in REGISTRY_PASSWORD or in the file REGISTRY_PASSWORD_FILE.
+# IMAGE_BASE and IMAGE_LAYER push another layer on another base the same way
+# (the cluster's build runner image is made so).
 # Run them as separate CI steps so build scripts never see the password. With
 # no argument, the script does both.
 #
@@ -57,7 +59,8 @@ esac
 
 out="${OUT:-${CARGO_TARGET_DIR:-target}/image}"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+serve_pid=""
+trap '[ -z "$serve_pid" ] || kill "$serve_pid" 2>/dev/null; rm -rf "$work"' EXIT
 
 build() {
     for tool in curl sha256sum tar objdump cargo; do
@@ -91,40 +94,113 @@ build() {
 push() {
     : "${IMAGE:?set IMAGE to registry/repository:tag}"
     : "${REGISTRY_USER:?set REGISTRY_USER}"
-    test -f "$out/layer.tar" || { echo "no $out/layer.tar: run the build phase first" >&2; exit 1; }
+    layer="${IMAGE_LAYER:-$out/layer.tar}"
+    test -f "$layer" || { echo "no $layer: run the build phase first" >&2; exit 1; }
+    for tool in curl sha256sum tar python3; do
+        command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
+    done
 
     # Checked again here: the build phase ran the repository's code.
     echo "$crane_sha256  $out/crane.tar.gz" | sha256sum -c -
     tar -xzf "$out/crane.tar.gz" -C "$work" crane
     crane="$work/crane"
-    # The login goes to a file that the exit trap removes.
-    DOCKER_CONFIG="$work/docker"
-    export DOCKER_CONFIG
 
-    insecure=""
-    if [ "${INSECURE:-0}" = 1 ]; then
-        insecure="--insecure"
+    registry="${IMAGE%%/*}"
+    rest="${IMAGE#*/}"
+    repo="${rest%:*}"
+    tag="${rest##*:}"
+    if [ "$repo" = "$rest" ] || [ -z "$tag" ]; then
+        echo "IMAGE must be registry/repository:tag" >&2
+        exit 1
     fi
+    scheme=https
+    if [ "${INSECURE:-0}" = 1 ]; then
+        scheme=http
+    fi
+    target="$scheme://$registry/v2/$repo"
+
+    # The password goes to curl in a config file that the exit trap removes,
+    # never on a command line.
+    auth="$work/auth"
+    if [ -n "${REGISTRY_PASSWORD_FILE:-}" ]; then
+        password="$(cat "$REGISTRY_PASSWORD_FILE")"
+    else
+        : "${REGISTRY_PASSWORD:?set REGISTRY_PASSWORD or REGISTRY_PASSWORD_FILE}"
+        password="$REGISTRY_PASSWORD"
+    fi
+    escaped="$(printf '%s:%s' "$REGISTRY_USER" "$password" | sed 's/[\\"]/\\&/g')"
+    printf 'user = "%s"\n' "$escaped" >"$auth"
+    unset password escaped
+
+    status="$(curl -s -o /dev/null -w '%{http_code}' -K "$auth" "$scheme://$registry/v2/")"
+    if [ "$status" != 200 ]; then
+        echo "$registry refused $REGISTRY_USER's login (HTTP $status)" >&2
+        exit 1
+    fi
+    accept='application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
     # Never report an existing tag's digest as ours: zot looks a name it does not
     # hold up on Docker Hub, so the tag may be someone else's image.
-    if "$crane" digest $insecure "$IMAGE" >/dev/null 2>&1; then
+    if [ "$(curl -s -o /dev/null -w '%{http_code}' -K "$auth" -H "Accept: $accept" "$target/manifests/$tag")" = 200 ]; then
         echo "$IMAGE exists already. If an earlier run pushed it, its log has the digest;" >&2
         echo "otherwise find out who made it before deploying anything from it." >&2
         exit 1
     fi
 
+    # crane assembles the image in a registry of its own on loopback; the blobs and
+    # the manifest then go to $IMAGE as plain uploads. crane's own push asks first
+    # whether the tag exists, and zot answers 503 for every tag it does not hold
+    # (Docker Hub refuses the lookup), which crane takes as a failure.
+    port="${LOCAL_REGISTRY_PORT:-5999}"
+    mkdir "$work/registry"
+    "$crane" registry serve --address "127.0.0.1:$port" --disk "$work/registry" >"$work/registry.log" 2>&1 &
+    serve_pid=$!
+    i=0
+    until curl -fs -o /dev/null "http://127.0.0.1:$port/v2/"; do
+        i=$((i + 1))
+        if [ "$i" -gt 50 ]; then
+            cat "$work/registry.log" >&2
+            exit 1
+        fi
+        sleep 0.2
+    done
+    local_ref="127.0.0.1:$port/image:build"
+    "$crane" append --platform "$platform" \
+        --base "${IMAGE_BASE:-$BASE}" --new_layer "$layer" --new_tag "$local_ref"
+    "$crane" manifest "$local_ref" >"$work/manifest.json"
+    digest="$("$crane" digest "$local_ref")"
+    media_type="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["mediaType"])' "$work/manifest.json")"
+    blobs="$(python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); print(" ".join([m["config"]["digest"]] + [l["digest"] for l in m["layers"]]))' "$work/manifest.json")"
+
     echo "== push $IMAGE"
-    registry="${IMAGE%%/*}"
-    if [ -n "${REGISTRY_PASSWORD_FILE:-}" ]; then
-        "$crane" auth login $insecure "$registry" -u "$REGISTRY_USER" --password-stdin <"$REGISTRY_PASSWORD_FILE"
-    else
-        : "${REGISTRY_PASSWORD:?set REGISTRY_PASSWORD or REGISTRY_PASSWORD_FILE}"
-        printf '%s' "$REGISTRY_PASSWORD" |
-            "$crane" auth login $insecure "$registry" -u "$REGISTRY_USER" --password-stdin
+    for blob in $blobs; do
+        if [ "$(curl -s -o /dev/null -w '%{http_code}' -I -K "$auth" "$target/blobs/$blob")" = 200 ]; then
+            echo "$blob: there already"
+            continue
+        fi
+        "$crane" blob "127.0.0.1:$port/image@$blob" >"$work/blob"
+        location="$(curl -sS --fail-with-body -K "$auth" -X POST -D - -o /dev/null "$target/blobs/uploads/" |
+            tr -d '\r' | sed -n 's/^[Ll]ocation: *//p')"
+        case "$location" in
+            http://* | https://*) ;;
+            *) location="$scheme://$registry$location" ;;
+        esac
+        case "$location" in
+            *\?*) separator='&' ;;
+            *) separator='?' ;;
+        esac
+        curl -sS --fail-with-body -K "$auth" -o /dev/null -T "$work/blob" \
+            -H 'Content-Type: application/octet-stream' "$location${separator}digest=$blob"
+        echo "$blob: uploaded"
+    done
+    curl -sS --fail-with-body -K "$auth" -X PUT -H "Content-Type: $media_type" \
+        --data-binary @"$work/manifest.json" -D "$work/put.headers" -o /dev/null "$target/manifests/$tag"
+    pushed="$(tr -d '\r' <"$work/put.headers" | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: *//p')"
+    if [ "$pushed" != "$digest" ]; then
+        echo "the registry stored $pushed, not $digest" >&2
+        exit 1
     fi
-    "$crane" append $insecure --platform "$platform" \
-        --base "$BASE" --new_layer "$out/layer.tar" --new_tag "$IMAGE"
-    "$crane" digest $insecure "$IMAGE"
+    echo "$registry/$repo@$digest"
+    echo "$digest"
 }
 
 case "$phase" in
