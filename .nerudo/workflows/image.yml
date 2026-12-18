@@ -1,0 +1,53 @@
+# Nerudo's deploy lane (nerudo.toml [deploy]) runs this after each landing on main
+# of nerudo.dev/kcirtapfromspace/rustxng, on the deploy runner in the cluster's
+# rustxng-build namespace (think_talos_k8s infra/rustxng-build). It builds the
+# image and pushes it to the cluster's zot as the create-only rustxng-push
+# identity. The last line of the push step is the digest: put it in
+# think_talos_k8s infra/rustxng/deployment.yaml to roll it out.
+name: image
+on: push
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_HOME: /workspace/.cache/cargo
+  CARGO_TARGET_DIR: /workspace/.cache/target
+  CARGO_BUILD_JOBS: "4"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  image:
+    runs-on: nerudo-deploy-v1
+    timeout-minutes: 60
+    steps:
+      - name: checkout the landed commit
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          header="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          # The token stays in this step's environment, never in a URL or git config.
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$header"
+          git init -q .
+          git fetch -q --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "+$GITHUB_REF:refs/remotes/origin/main"
+          git checkout -q --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='%H %s'
+
+      # Cargo build scripts run here, so this step gets no credential.
+      - name: build and check the binary
+        run: deploy/build-and-push.sh build
+
+      - name: push to zot
+        env:
+          REGISTRY_USER: rustxng-push
+          REGISTRY_PASSWORD: ${{ secrets.RUSTXNG_PUSH_PASSWORD }}
+          INSECURE: "1"
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          IMAGE="mirror.registry:5000/infra/rustxng:$version-${GITHUB_SHA:0:12}" deploy/build-and-push.sh push
