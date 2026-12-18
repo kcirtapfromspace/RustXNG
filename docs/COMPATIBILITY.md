@@ -15,6 +15,7 @@
 | `/config` | **互換** | 上流と同じフィールド（`brand`、`limiter`、`locales`、`engines[].timeout` などを含む） |
 | 設定ファイル | **互換（YAML をそのまま読める）** | `--config settings.yml` / `SEARXNG_SETTINGS_PATH` に上流の YAML をそのまま指定可能。TOML も可 |
 | 環境変数（`SEARXNG_*`） | **互換** | 同じ名前を受け付け |
+| `server.default_http_headers` | **互換** | 上流と同じ既定の 4 ヘッダ（`X-Content-Type-Options` など）を全応答に付与。設定ファイルの表で追加・上書き、空文字で削除。応答が自分で設定したヘッダは上書きしない |
 | 外部 bang | **データ互換** | 上流の 13,561 件を同一データから生成 |
 | Cookie 名 | **互換** | `category` / `language` / `locale` / `safesearch` / `theme` / `disabled_engines` など上流と同じ（旧名 `categories` も読み取り可能） |
 | OpenMetrics のエンジン指標名 | **互換** | `searxng_engines_*` |
