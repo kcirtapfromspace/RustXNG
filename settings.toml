@@ -32,6 +32,20 @@ limiter_max = 30
 # image_proxy signs image URLs and refetches them from this instance.
 image_proxy = false
 method = "POST"
+# Fetch pages a caller names: /scrape, /crawl, /map, /extract, /research,
+# include_raw_content on /search and the MCP read_page, scrape_page and
+# research tools. false unmounts the routes (404), reports raw content as
+# not_requested and makes the MCP tools refuse: search without a fetch proxy.
+page_fetch = true
+
+# Upstream's server.default_http_headers: added to every response that does
+# not set the header itself. A table in your settings file extends these; an
+# empty value ("") removes one. Use the same spelling to replace a value.
+[server.default_http_headers]
+X-Content-Type-Options = "nosniff"
+X-Download-Options = "noopen"
+X-Robots-Tag = "noindex, nofollow"
+Referrer-Policy = "no-referrer"
 
 [search]
 safe_search = 0

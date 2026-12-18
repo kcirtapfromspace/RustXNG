@@ -451,6 +451,7 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<ReadPageArgs>,
     ) -> Result<Json<ReadPageOutput>, String> {
+        self.check_page_fetch()?;
         if !self.was_returned(&args.url) {
             return Err(format!(
                 "read_page only reads URLs that search returned in this session \
@@ -512,6 +513,7 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<ScrapePageArgs>,
     ) -> Result<Json<ScrapePageOutput>, String> {
+        self.check_page_fetch()?;
         if !self.was_returned(&args.url) {
             return Err(format!(
                 "scrape_page only reads URLs that search returned in this session \
@@ -598,6 +600,7 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<ResearchArgs>,
     ) -> Result<Json<ResearchReport>, String> {
+        self.check_page_fetch()?;
         if args.query.trim().is_empty() {
             return Err("query must not be empty".into());
         }
@@ -770,6 +773,16 @@ impl McpServer {
             if seen.len() > REMEMBERED_URLS {
                 seen.pop_front();
             }
+        }
+    }
+
+    /// `server.page_fetch = false` turns the page tools off like the HTTP
+    /// routes, so MCP is not a way around the setting.
+    fn check_page_fetch(&self) -> Result<(), String> {
+        if self.searcher.settings.server.page_fetch {
+            Ok(())
+        } else {
+            Err("this instance does not fetch pages (server.page_fetch = false)".into())
         }
     }
 
@@ -1316,6 +1329,35 @@ mod tests {
             panic!("an unknown format must be refused");
         };
         assert!(message.contains("\"html\""), "{message}");
+    }
+
+    /// `server.page_fetch = false` closes the page tools like the HTTP
+    /// routes, even for a URL the session's search returned.
+    #[tokio::test]
+    async fn page_tools_refuse_when_page_fetch_is_off() {
+        let mut settings = crate::settings::Settings::defaults();
+        settings.server.page_fetch = false;
+        let server = server(settings);
+        server.remember(std::iter::once("https://example.test/a".to_string()));
+        let args = ScrapePageArgs {
+            url: "https://example.test/a".into(),
+            formats: String::new(),
+            max_chars: DEFAULT_READ_CHARS,
+            include_fingerprint: false,
+            accept_language: String::new(),
+            if_modified_since: String::new(),
+            if_none_match: String::new(),
+            tokenizer: String::new(),
+            max_tokens: 0,
+        };
+        let Err(message) = server.scrape_page(Parameters(args)).await else {
+            panic!("scrape_page must refuse with page_fetch off");
+        };
+        assert!(message.contains("server.page_fetch"), "{message}");
+        assert!(server.check_page_fetch().is_err());
+
+        let server = self::server(crate::settings::Settings::defaults());
+        assert!(server.check_page_fetch().is_ok());
     }
 
     fn args(query: &str) -> SearchArgs {

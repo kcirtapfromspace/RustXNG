@@ -1423,7 +1423,13 @@ impl Searcher {
             &request.exclude_domains,
             request.max_results,
         );
-        if request.include_raw_content && mode == SearchMode::LocalOnly {
+        if request.include_raw_content && !self.settings.server.page_fetch {
+            for result in &mut results {
+                result.raw_content_status = Some("not_requested".into());
+                result.raw_content_error =
+                    Some("this instance does not fetch pages (server.page_fetch = false)".into());
+            }
+        } else if request.include_raw_content && mode == SearchMode::LocalOnly {
             for result in &mut results {
                 result.raw_content_status = Some("not_requested".into());
                 result.raw_content_error = Some("local_only searches do not fetch pages".into());

@@ -3,6 +3,8 @@
 //! Routes match upstream: `/`, `/search` (GET and POST, html/csv/json/rss),
 //! `/autocompleter`, `/config`, `/preferences`, `/stats`, `/stats/errors`,
 //! `/about`, `/opensearch.xml`, `/healthz`, `/robots.txt` and `/static/*`.
+//! The page-fetching routes (`/scrape`, `/crawl`, `/map`, `/extract`,
+//! `/research`) are mounted only with `server.page_fetch`.
 
 pub mod crawl_api;
 pub mod extract_api;
@@ -72,6 +74,18 @@ const MAX_REQUEST_BODY: usize = 64 * 1024;
 
 /// The router of the instance.
 pub fn router(state: AppState) -> Router {
+    // `Settings::validate` rejects a bad table before the server starts; a
+    // library caller that skipped it gets no default headers and a warning.
+    let headers = Arc::new(
+        state
+            .settings()
+            .server
+            .http_headers()
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "default HTTP headers not sent");
+                Vec::new()
+            }),
+    );
     let mcp = if state.searcher.settings.mcp.http {
         Some(mcp_http::router(state.clone()))
     } else {
@@ -79,6 +93,7 @@ pub fn router(state: AppState) -> Router {
     };
     let router = Router::new()
         .route("/", get(handlers::index))
+        .merge(page_fetch_routes(state.settings()))
         .route(
             "/search",
             get(handlers::search_get).post(handlers::search_post),
@@ -94,17 +109,6 @@ pub fn router(state: AppState) -> Router {
         .route("/metrics", get(handlers::metrics))
         .route("/image_proxy", get(image_proxy::handler))
         .route("/favicon_proxy", get(favicons::handler))
-        .route(
-            "/research",
-            get(handlers::research).post(research_api::research_post),
-        )
-        .route("/map", get(extract_api::map))
-        .route("/extract", get(extract_api::extract))
-        .route("/crawl", get(crawl_api::crawl))
-        .route(
-            "/scrape",
-            get(scrape_api::scrape).post(scrape_api::scrape_batch),
-        )
         .route("/healthz", get(handlers::healthz))
         .route("/readyz", get(handlers::readyz))
         .route("/about", get(handlers::about))
@@ -140,10 +144,54 @@ pub fn router(state: AppState) -> Router {
         .with_state(state);
     // The MCP endpoint carries its own body limit and session state, so it is
     // merged after the shared layers instead of inheriting them.
-    match mcp {
+    let router = match mcp {
         Some(mcp) => router.merge(mcp),
         None => router,
+    };
+    // Outermost, so every response gets them: fallbacks, rejections and MCP.
+    router.layer(axum::middleware::from_fn(move |request, next| {
+        add_default_headers(headers.clone(), request, next)
+    }))
+}
+
+/// The routes that fetch pages a caller names (`server.page_fetch`).
+///
+/// Without them the paths fall through to the 404 handler, as on an instance
+/// that never had them.
+fn page_fetch_routes(settings: &Settings) -> Router<AppState> {
+    if !settings.server.page_fetch {
+        return Router::new();
     }
+    Router::new()
+        .route(
+            "/research",
+            get(handlers::research).post(research_api::research_post),
+        )
+        .route("/map", get(extract_api::map))
+        .route("/extract", get(extract_api::extract))
+        .route("/crawl", get(crawl_api::crawl))
+        .route(
+            "/scrape",
+            get(scrape_api::scrape).post(scrape_api::scrape_batch),
+        )
+}
+
+/// Add `server.default_http_headers` to a response that does not set them.
+///
+/// A handler's own value wins, such as the image proxy's stricter
+/// Content-Security-Policy.
+async fn add_default_headers(
+    headers: Arc<Vec<(header::HeaderName, HeaderValue)>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    for (name, value) in headers.iter() {
+        if !response.headers().contains_key(name) {
+            response.headers_mut().insert(name.clone(), value.clone());
+        }
+    }
+    response
 }
 
 /// Rewrite axum own rejections in the format the caller asked for.

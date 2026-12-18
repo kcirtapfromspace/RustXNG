@@ -284,6 +284,32 @@ pub struct Server {
     /// HTTP method of the search form: `GET` or `POST`.
     pub method: String,
     pub http_protocol_version: Option<String>,
+    /// Fetch pages a caller names: `/scrape`, `/crawl`, `/map`, `/extract`,
+    /// `/research`, `include_raw_content` on `/search`, and the MCP
+    /// `read_page`, `scrape_page` and `research` tools.
+    ///
+    /// These fetch any public URL a caller asks for, from this instance's
+    /// address. With `false` the routes are not mounted (404), raw content is
+    /// reported as `not_requested`, and the MCP tools refuse, so an instance
+    /// can serve search without acting as a fetch proxy.
+    pub page_fetch: bool,
+    /// Upstream's `server.default_http_headers`: headers added to every
+    /// response that does not set them itself. A user table extends the
+    /// shipped defaults; an empty value removes one.
+    pub default_http_headers: BTreeMap<String, String>,
+}
+
+/// The headers upstream SearXNG adds to every response by default.
+pub fn default_http_headers() -> BTreeMap<String, String> {
+    [
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Download-Options", "noopen"),
+        ("X-Robots-Tag", "noindex, nofollow"),
+        ("Referrer-Policy", "no-referrer"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect()
 }
 
 impl Default for Server {
@@ -302,6 +328,8 @@ impl Default for Server {
             image_proxy: false,
             method: "POST".into(),
             http_protocol_version: None,
+            page_fetch: true,
+            default_http_headers: default_http_headers(),
         }
     }
 }
@@ -320,6 +348,40 @@ impl Server {
 
     pub fn limiter_config(&self) -> Option<&LimiterConfig> {
         self.limiter.config()
+    }
+
+    /// `default_http_headers` as header pairs, without the entries whose
+    /// value is empty (an empty value removes a shipped default).
+    ///
+    /// Fails on a name or value HTTP cannot carry, or on two names that differ
+    /// only in case: they would both be sent, so the override would not take.
+    pub fn http_headers(
+        &self,
+    ) -> Result<Vec<(axum::http::HeaderName, axum::http::HeaderValue)>, String> {
+        let mut headers: Vec<(axum::http::HeaderName, axum::http::HeaderValue)> = Vec::new();
+        let mut names: Vec<axum::http::HeaderName> = Vec::new();
+        for (name, value) in &self.default_http_headers {
+            let parsed =
+                axum::http::HeaderName::from_bytes(name.trim().as_bytes()).map_err(|_| {
+                    format!("server.default_http_headers: {name:?} is not a header name")
+                })?;
+            if names.contains(&parsed) {
+                return Err(format!(
+                    "server.default_http_headers sets {parsed} twice (names differ only in case); \
+                     keep one spelling"
+                ));
+            }
+            names.push(parsed.clone());
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let value = axum::http::HeaderValue::from_str(value).map_err(|_| {
+                format!("server.default_http_headers: the value of {name:?} is not a header value")
+            })?;
+            headers.push((parsed, value));
+        }
+        Ok(headers)
     }
 }
 
@@ -1305,6 +1367,9 @@ impl Settings {
                 self.server.method
             )));
         }
+        self.server
+            .http_headers()
+            .map_err(SettingsError::Validation)?;
         if let Some(config) = self.server.limiter_config() {
             if config.botdetection.ipv4_prefix > 32 {
                 return Err(SettingsError::Validation(format!(
@@ -1688,6 +1753,12 @@ impl Settings {
         }
         if !self.general.enable_metrics {
             warnings.push("general.enable_metrics = false: /metrics answers 404".to_string());
+        }
+        if !self.server.page_fetch && self.research.enabled {
+            warnings.push(
+                "research.enabled = true while server.page_fetch = false: /research answers 404"
+                    .to_string(),
+            );
         }
         if !self.search.circuit.enabled {
             warnings.push(

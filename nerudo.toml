@@ -1,0 +1,26 @@
+# Landing rules of kcirtapfromspace/rustxng. Only the nerudo sequencer writes main: agents and people
+# push branches (each push opens a pull request), and the sequencer merges them in
+# batches. A change to this file waits for a maintainer's seal.
+#
+# This repo is the Nerudo copy of github.com/kcirtapfromspace/RustXNG, our audited fork,
+# which stays the source of truth: each pull request here carries the fork's tree.
+
+[seals]
+# The deploy job runs .nerudo/workflows/image.yml and deploy/ with the cluster's registry
+# credential, so a change to them waits for a maintainer's seal too.
+governance = ["nerudo.toml", ".nerudo/**", "deploy/**"]
+
+[seals.require]
+governance = { roles = ["maintainer"], count = 1 }
+
+# After each landing, build the image on the deploy runner in the cluster
+# (think_talos_k8s infra/rustxng-build) and push it to the cluster's zot.
+[deploy]
+workflow = ".nerudo/workflows/image.yml"
+timeout = 3600
+
+[[approvers]]
+name = "kcirtapfromspace"
+key = "1d730dd50c58b92e09f4e4250653b59056a768f191394f4945c9228e380696c8"
+roles = ["maintainer"]
+account = { id = "nrd_4cfff9be55edd8ce9f96ae9038ac1e13", issuer = "73066c885366090b095509cef328494ed43d6c104c018685fc35fccd0701b2eb" }

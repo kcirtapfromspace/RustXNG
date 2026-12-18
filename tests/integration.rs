@@ -1143,6 +1143,50 @@ async fn autocomplete_ignores_unknown_backends_and_shares_the_limiter() {
 }
 
 #[tokio::test]
+async fn autocomplete_answers_browsers_in_the_opensearch_form() {
+    let base_url = start_fake_engine().await;
+    let app = app(settings_for(&base_url));
+
+    // The web UI reads a plain array (language completions need no backend).
+    let (status, body, _) = get_uri(&app, "/autocompleter?q=:engl").await;
+    assert_eq!(status, StatusCode::OK);
+    let plain: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        plain
+            .as_array()
+            .is_some_and(|list| list.contains(&serde_json::json!(":english"))),
+        "unexpected body: {body}"
+    );
+
+    // Browsers get [query, [suggestions]] and drop the answer unless the
+    // query is the text they sent.
+    let (status, body, headers) = get_uri(&app, "/autocompleter?format=opensearch&q=:engl").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/x-suggestions+json")
+    );
+    let pair: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(pair[0], ":engl");
+    assert_eq!(pair[1], plain);
+
+    // Without suggestions (autocomplete is "none" here) the query still comes first.
+    let (_, body, _) = get_uri(&app, "/autocompleter?format=opensearch&q=rust%20lang").await;
+    assert_eq!(body, r#"["rust lang",[]]"#);
+    let (_, body, _) = get_uri(&app, "/autocompleter?format=opensearch").await;
+    assert_eq!(body, r#"["",[]]"#);
+
+    // The browser search plugin points at that form.
+    let (_, body, _) = get_uri(&app, "/opensearch.xml").await;
+    assert!(
+        body.contains("/autocompleter?format=opensearch&amp;q={searchTerms}"),
+        "unexpected body: {body}"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_research_requests_are_bounded() {
     let base_url = start_fake_engine().await;
     let llm = start_slow_llm(std::time::Duration::from_secs(2)).await;

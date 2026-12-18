@@ -4,6 +4,11 @@
 いずれも既存の検証済みページ取得を共有する: 非公開アドレスへの接続を拒否し、robots.txt を守り、
 サイズ上限を適用する。limiter の対象でもある。
 
+`server.page_fetch = false` にすると、呼び出し側が指定したページを取得しない: `/map`・`/extract`・
+`/scrape`・`/crawl`・`/research` はマウントされず（404）、`/search` の `include_raw_content` は
+`not_requested` を返し、MCP の `read_page`・`scrape_page`・`research` は拒否される。
+検索だけを提供するインスタンス向け（既定は `true`）。
+
 ## `/map` — サイトの URL を列挙する
 
 ```bash
