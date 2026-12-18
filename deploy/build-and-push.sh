@@ -6,7 +6,8 @@
 # registry identity allows.
 #
 # Run from the repository root, in a Debian 12 Rust image (glibc 2.36, the
-# runtime's), e.g. rust:1.100.1-slim-bookworm:
+# runtime's) that has curl and binutils, as any user:
+# docker.io/library/rust:1.100.1-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8
 #
 #   IMAGE=mirror.registry.svc:5000/infra/rustxng:0.70.1-<commit> \
 #   REGISTRY_USER=rustxng-push REGISTRY_PASSWORD_FILE=/run/secrets/push \
@@ -38,6 +39,10 @@ case "$(uname -m)" in
         exit 1
         ;;
 esac
+
+for tool in curl sha256sum tar objdump cargo; do
+    command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
+done
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
