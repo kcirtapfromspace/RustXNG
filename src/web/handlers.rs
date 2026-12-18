@@ -75,6 +75,10 @@ pub struct AutocompleteParams {
     pub q: Option<String>,
     pub backend: Option<String>,
     pub locale: Option<String>,
+    /// `opensearch`: answer `[q, [suggestion, …]]`, the OpenSearch Suggestions form
+    /// that browsers read from the suggestions URL in `/opensearch.xml`. Anything else
+    /// (or nothing): the plain array of suggestions that the web UI reads.
+    pub format: Option<String>,
 }
 
 /// `GET /` — the search form, or a search when `q` is set.
@@ -597,6 +601,26 @@ pub async fn autocompleter(
     ) {
         return response;
     }
+    let suggestions = autocomplete_suggestions(&state, &params, &headers).await;
+    if params.format.as_deref() == Some("opensearch") {
+        // A browser checks that the first element is the text it sent, so it
+        // is echoed as received, not as truncated for the lookup.
+        let body = serde_json::json!([params.q.clone().unwrap_or_default(), suggestions]);
+        return (
+            [(header::CONTENT_TYPE, "application/x-suggestions+json")],
+            body.to_string(),
+        )
+            .into_response();
+    }
+    axum::Json(suggestions).into_response()
+}
+
+/// The suggestions `/autocompleter` answers with, in either format.
+async fn autocomplete_suggestions(
+    state: &AppState,
+    params: &AutocompleteParams,
+    headers: &HeaderMap,
+) -> Vec<String> {
     let query: String = params
         .q
         .clone()
@@ -605,16 +629,16 @@ pub async fn autocompleter(
         .take(MAX_AUTOCOMPLETE_QUERY_CHARS)
         .collect();
     if query.trim().is_empty() {
-        return axum::Json(Vec::<String>::new()).into_response();
+        return Vec::new();
     }
-    let preferences = preferences_of(&headers, &state);
+    let preferences = preferences_of(headers, state);
     let parsed = SearchQuery::parse(
         &query,
         &state.searcher.registry,
         &preferences.disabled_engines,
     );
     if !parsed.autocomplete_list.is_empty() {
-        return axum::Json(parsed.autocomplete_list).into_response();
+        return parsed.autocomplete_list;
     }
     let backend = params
         .backend
@@ -622,7 +646,7 @@ pub async fn autocompleter(
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| preferences.autocomplete.clone());
     if backend == "none" || backend.is_empty() {
-        return axum::Json(Vec::<String>::new()).into_response();
+        return Vec::new();
     }
     let locale = params
         .locale
@@ -658,10 +682,9 @@ pub async fn autocompleter(
         }
         Vec::new()
     };
-    let suggestions = tokio::time::timeout(AUTOCOMPLETE_DEADLINE, lookup)
+    tokio::time::timeout(AUTOCOMPLETE_DEADLINE, lookup)
         .await
-        .unwrap_or_default();
-    axum::Json(suggestions).into_response()
+        .unwrap_or_default()
 }
 
 /// `GET /config`.

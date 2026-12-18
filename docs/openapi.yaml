@@ -760,12 +760,19 @@ paths:
         - $ref: '#/components/parameters/Q'
         - { name: backend, in: query, schema: { type: string }, description: カンマ区切り。未知の名前は無視される。 }
         - { name: locale, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [opensearch] }, description: "opensearch: ブラウザ向けの OpenSearch Suggestions 形式 [q, [候補…]] で返す（/opensearch.xml の候補 URL）。省略時は候補の配列。" }
       responses:
         '200':
-          description: 候補の配列
+          description: 候補の配列（format=opensearch のときは [q, 候補の配列]）
           content:
             application/json:
               schema: { type: array, items: { type: string } }
+            application/x-suggestions+json:
+              schema:
+                type: array
+                prefixItems:
+                  - { type: string }
+                  - { type: array, items: { type: string } }
         '429':
           description: limiter
   /map:
